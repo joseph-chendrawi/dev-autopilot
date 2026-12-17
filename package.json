@@ -1,0 +1,19 @@
+{
+  "name": "autopilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runner that executes roadmap files step by step",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

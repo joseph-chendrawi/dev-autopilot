@@ -1,0 +1,11 @@
+{
+  "repos": {
+    "nest":    { "url": "https://github.com/Tumla-Ltd/tumla_nest.git",    "base": "dev-auto", "baseFrom": "dev-joseph" },
+    "flutter": { "url": "https://github.com/Tumla-Ltd/tumla_flutter.git", "base": "dev-auto", "baseFrom": "dev-joseph" }
+  },
+  "maxFollowUps": 3,
+  "merge": "squash",
+  "checkGraceSeconds": 60,
+  "checkTimeoutMinutes": 45,
+  "notify": "telegram"
+}

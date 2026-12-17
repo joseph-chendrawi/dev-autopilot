@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs the autopilot CLI with tsx, from any working directory.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$here/node_modules/.bin/tsx" "$here/src/cli.ts" "$@"
