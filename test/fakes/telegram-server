@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+// Fake Telegram bot API for tests. Listens on a free port, writes it to
+// $FAKE_TG_DIR/port, records every request in $FAKE_TG_DIR/requests.json.
+// $FAKE_TG_DIR/control.json: { "fail": true } answers 500 to everything;
+// { "updates": [...] } is the getUpdates result (default: one message from chat 4242).
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const dir = process.env.FAKE_TG_DIR;
+if (!dir) { process.stderr.write('fake telegram: FAKE_TG_DIR is not set\n'); process.exit(1); }
+fs.mkdirSync(dir, { recursive: true });
+const reqFile = path.join(dir, 'requests.json');
+const control = () => (fs.existsSync(path.join(dir, 'control.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'control.json'), 'utf8')) : {});
+
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    const m = /^\/bot([^/]+)\/(\w+)$/.exec(req.url || '');
+    const token = m ? m[1] : null;
+    const method = m ? m[2] : null;
+    let json = null;
+    try { json = JSON.parse(body || 'null'); } catch { json = body; }
+    const all = fs.existsSync(reqFile) ? JSON.parse(fs.readFileSync(reqFile, 'utf8')) : [];
+    all.push({ method, token, body: json, at: new Date().toISOString() });
+    fs.writeFileSync(reqFile, JSON.stringify(all, null, 2));
+    const c = control();
+    const answer = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (c.fail) return answer(500, { ok: false, description: 'fake outage' });
+    if (!token || token.length < 10) return answer(401, { ok: false, description: 'Unauthorized' });
+    if (method === 'sendMessage') return answer(200, { ok: true, result: { message_id: all.length, chat: { id: json && json.chat_id }, text: json && json.text } });
+    if (method === 'getMe') return answer(200, { ok: true, result: { id: 1, is_bot: true, username: 'fake_autopilot_bot' } });
+    if (method === 'getUpdates') {
+      const updates = c.updates || [{ update_id: 7, message: { message_id: 1, chat: { id: 4242, type: 'private', first_name: 'Tester' }, text: 'hi' } }];
+      return answer(200, { ok: true, result: updates });
+    }
+    return answer(404, { ok: false, description: `unknown method ${method}` });
+  });
+});
+server.listen(0, '127.0.0.1', () => {
+  fs.writeFileSync(path.join(dir, 'port'), String(server.address().port));
+});
+process.on('SIGTERM', () => process.exit(0));

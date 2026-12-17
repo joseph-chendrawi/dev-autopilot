@@ -32,6 +32,30 @@ export interface RoadmapState {
   createdAt: string;
   updatedAt: string;
   steps: Record<string, StepState>;
+  /**
+   * Remote branches the runner itself pushed, as `<repo key>:<branch>`. The
+   * runner deletes or overwrites a remote branch only when it is listed here.
+   */
+  createdBranches?: string[];
+}
+
+export function branchKey(repoKey: string, branch: string): string {
+  return `${repoKey}:${branch}`;
+}
+
+export function hasCreatedBranch(state: RoadmapState, repoKey: string, branch: string): boolean {
+  return (state.createdBranches ?? []).includes(branchKey(repoKey, branch));
+}
+
+export function recordCreatedBranch(state: RoadmapState, repoKey: string, branch: string): void {
+  const key = branchKey(repoKey, branch);
+  state.createdBranches ??= [];
+  if (!state.createdBranches.includes(key)) state.createdBranches.push(key);
+}
+
+export function forgetCreatedBranch(state: RoadmapState, repoKey: string, branch: string): void {
+  const key = branchKey(repoKey, branch);
+  if (state.createdBranches) state.createdBranches = state.createdBranches.filter((k) => k !== key);
 }
 
 export function stateFile(roadmap: string): string {
@@ -80,7 +104,7 @@ export function syncState(roadmap: string, steps: Step[]): { state: RoadmapState
   let state = loadState(roadmap);
   let changed = false;
   if (!state) {
-    state = { version: 1, roadmap, createdAt: now, updatedAt: now, steps: {} };
+    state = { version: 1, roadmap, createdAt: now, updatedAt: now, steps: {}, createdBranches: [] };
     changed = true;
   }
   const added: string[] = [];

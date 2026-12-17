@@ -15,6 +15,7 @@ export const dirs = {
   state: path.join(HOME, 'state'),
   logs: path.join(HOME, 'logs'),
   repos: path.join(HOME, 'repos'),
+  reports: path.join(HOME, 'reports'),
   prompts: path.join(ROOT, 'prompts'),
 };
 

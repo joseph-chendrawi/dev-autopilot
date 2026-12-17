@@ -22,6 +22,14 @@ export interface Config {
   /** How long one Claude Code session may run before the runner kills it. */
   sessionTimeoutMinutes: number;
   notify: string;
+  /** Seconds between two reads of a PR's checks while waiting for them (default 30). */
+  checkPollSeconds: number;
+  /** Seconds between heartbeat lines while a session runs; 0 disables them (default 180). */
+  heartbeatSeconds: number;
+  /** When Claude Code is unavailable (usage limit, outage): minutes between retries (default 30). */
+  pauseRetryMinutes: number;
+  /** ... and how many hours to keep retrying before the run stops (default 12). */
+  pauseMaxHours: number;
 }
 
 export function loadConfig(file = configFile): Config {
@@ -59,6 +67,13 @@ export function loadConfig(file = configFile): Config {
   if (typeof raw.sessionTimeoutMinutes !== 'number' || raw.sessionTimeoutMinutes <= 0) {
     throw new Error(`${file}: "sessionTimeoutMinutes" must be a positive number`);
   }
+  const defaults: Record<string, number> = { checkPollSeconds: 30, heartbeatSeconds: 180, pauseRetryMinutes: 30, pauseMaxHours: 12 };
+  for (const [field, value] of Object.entries(defaults)) {
+    const r = raw as unknown as Record<string, unknown>;
+    if (r[field] === undefined) r[field] = value;
+    else if (typeof r[field] !== 'number' || (r[field] as number) < 0) throw new Error(`${file}: "${field}" must be a number`);
+  }
+  if (typeof raw.notify !== 'string') raw.notify = 'none';
   return raw;
 }
 

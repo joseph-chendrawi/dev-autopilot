@@ -5,9 +5,10 @@ import { countByMode, parseRoadmap, parseRoadmapFile } from '../src/roadmap.js';
 
 const here = import.meta.dirname;
 const fixture = (name: string) => path.join(here, 'fixtures', name);
-const SOCKET = path.join(here, '..', 'roadmaps', 'socket.md');
+// A snapshot of roadmaps/socket.md taken 2026-12-17; the live roadmap changes, the tests must not.
+const SOCKET = fixture('socket-snapshot.md');
 
-test('socket.md: title, context, preflight', () => {
+test('socket snapshot: title, context, preflight', () => {
   const r = parseRoadmapFile(SOCKET);
   assert.equal(r.title, 'Socket server: replace the trips cache and Redis, fix socket auth');
   assert.match(r.context.allRepos, /^You work in one repo\./);
@@ -20,13 +21,13 @@ test('socket.md: title, context, preflight', () => {
   assert.match(r.preflight.flutter[0], /^fvm flutter pub get/);
 });
 
-test('socket.md: 16 steps, 8 auto, 2 review, 6 gated', () => {
+test('socket snapshot: 17 steps, 9 auto, 2 review, 6 gated', () => {
   const r = parseRoadmapFile(SOCKET);
-  assert.equal(r.steps.length, 16);
-  assert.deepEqual(countByMode(r.steps), { auto: 8, review: 2, gated: 6, other: 0 });
+  assert.equal(r.steps.length, 17);
+  assert.deepEqual(countByMode(r.steps), { auto: 9, review: 2, gated: 6, other: 0 });
 });
 
-test('socket.md: step 0a', () => {
+test('socket snapshot: step 0a', () => {
   const r = parseRoadmapFile(SOCKET);
   const s = r.steps.find((x) => x.id === '0a')!;
   assert.equal(s.title, 'Socket service robustness');
@@ -43,7 +44,7 @@ test('socket.md: step 0a', () => {
   assert.equal(s.gate, '');
 });
 
-test('socket.md: step 2e depends on 0c, 2b, 2d, 2f and has a gate', () => {
+test('socket snapshot: step 2e depends on 0c, 2b, 2d, 2f and has a gate', () => {
   const r = parseRoadmapFile(SOCKET);
   const s = r.steps.find((x) => x.id === '2e')!;
   assert.equal(s.mode, 'gated');
@@ -55,7 +56,7 @@ test('socket.md: step 2e depends on 0c, 2b, 2d, 2f and has a gate', () => {
   assert.deepEqual(s.verify, []);
 });
 
-test('socket.md: step 5a is review and depends on 4a', () => {
+test('socket snapshot: step 5a is review and depends on 4a', () => {
   const r = parseRoadmapFile(SOCKET);
   const s = r.steps.find((x) => x.id === '5a')!;
   assert.equal(s.mode, 'review');
@@ -63,11 +64,11 @@ test('socket.md: step 5a is review and depends on 4a', () => {
   assert.equal(s.verify.length, 2);
 });
 
-test('socket.md: steps are in file order and 0b has two verify lines', () => {
+test('socket snapshot: steps are in file order and 0b has two verify lines', () => {
   const r = parseRoadmapFile(SOCKET);
   assert.deepEqual(
     r.steps.map((s) => s.id),
-    ['0a', '0b', '0c', '1a', '1b', '2a', '2b', '2c', '2d', '2f', '2e', '3a', '3b', '4a', '5a', '5b'],
+    ['0a', '0b', '0d', '0c', '1a', '1b', '2a', '2b', '2c', '2d', '2f', '2e', '3a', '3b', '4a', '5a', '5b'],
   );
   assert.deepEqual(r.steps[1].verify, [
     'cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npm run lint && npx jest src --silent',

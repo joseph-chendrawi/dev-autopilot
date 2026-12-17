@@ -8,7 +8,9 @@ export function readiness(step: Step, state: RoadmapState): string {
     case 'running':
       return 'running';
     case 'pr-open': {
-      const base = own.pr ? `waiting on human: review PR #${own.pr}` : 'waiting on human: review PR';
+      const base = step.mode === 'review'
+        ? (own.pr ? `waiting on human: review PR #${own.pr}` : 'waiting on human: review PR')
+        : (own.pr ? `PR #${own.pr} open; the next run continues with checks and merge` : 'PR open');
       return own.reason ? `${base} (${own.reason})` : base;
     }
     case 'waiting':
@@ -16,6 +18,7 @@ export function readiness(step: Step, state: RoadmapState): string {
     case 'blocked':
       return own.reason ? `blocked: ${own.reason}` : 'blocked';
     case 'merged':
+      return own.reason === 'adopted' ? 'finished (adopted)' : 'finished';
     case 'done':
       return 'finished';
     case 'pending': {

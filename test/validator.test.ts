@@ -10,8 +10,8 @@ const validate = (name: string): Problem[] =>
   validateRoadmap(parseRoadmapFile(path.join(here, 'fixtures', name)), REPOS);
 const messages = (p: Problem[]) => p.map((x) => `[${x.step}] ${x.message}`).join('\n');
 
-test('socket.md is valid', () => {
-  const r = parseRoadmapFile(path.join(here, '..', 'roadmaps', 'socket.md'));
+test('socket snapshot is valid', () => {
+  const r = parseRoadmapFile(path.join(here, 'fixtures', 'socket-snapshot.md'));
   assert.deepEqual(validateRoadmap(r, REPOS), []);
 });
 

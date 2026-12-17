@@ -1,7 +1,16 @@
 #!/usr/bin/env node
-// Fake `gh` for tests: pr create / pr view / pr merge against a bare repo.
-// $FAKE_GH_DIR holds prs.json, control.json ({ "checks": [...] } for new PRs)
-// and calls/. $FAKE_GH_ORIGIN is the bare repository that `pr merge` merges in.
+// Fake `gh` for tests: pr create / pr view / pr merge against a bare repo,
+// plus `run view --log-failed`.
+// $FAKE_GH_DIR holds prs.json, control.json and calls/. $FAKE_GH_ORIGIN is
+// the bare repository that `pr merge` merges in.
+//
+// control.json:
+//   checks:         [...]            statusCheckRollup given to a new PR
+//   checksSequence: [[...], [...]]   each `pr view` of an OPEN PR returns the next list; the last one repeats
+//   failedLog:      "text"           printed by `run view ... --log-failed`
+//
+// Like the real gh on the dev machine, `pr view` without --json fails with
+// the Projects (classic) deprecation error.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -18,13 +27,20 @@ fs.writeFileSync(path.join(dir, 'calls', `${n}.json`), JSON.stringify({ n, args,
 
 const prsFile = path.join(dir, 'prs.json');
 const prs = fs.existsSync(prsFile) ? JSON.parse(fs.readFileSync(prsFile, 'utf8')) : {};
-const control = fs.existsSync(path.join(dir, 'control.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'control.json'), 'utf8')) : {};
+const controlFile = path.join(dir, 'control.json');
+const control = fs.existsSync(controlFile) ? JSON.parse(fs.readFileSync(controlFile, 'utf8')) : {};
 const save = () => fs.writeFileSync(prsFile, JSON.stringify(prs, null, 2));
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'gh', GIT_AUTHOR_EMAIL: 'gh@gh', GIT_COMMITTER_NAME: 'gh', GIT_COMMITTER_EMAIL: 'gh@gh' };
 const git = (cwd, cmd) => cp.execSync(`git ${cmd}`, { cwd, stdio: 'pipe', env: gitEnv }).toString().trim();
 
 const [group, verb, ...rest] = args;
+
+if (group === 'run' && verb === 'view') {
+  if (!args.includes('--log-failed') && !args.includes('--json')) { process.stderr.write('fake gh: run view needs --json or --log-failed\n'); process.exit(1); }
+  process.stdout.write((control.failedLog || `fake failed log for ${flag('--job') || rest[0]}`) + '\n');
+  process.exit(0);
+}
 if (group !== 'pr') { process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`); process.exit(1); }
 
 if (verb === 'create') {
@@ -39,6 +55,7 @@ if (verb === 'create') {
     body: fs.readFileSync(flag('--body-file'), 'utf8'),
     mergeCommit: null,
     statusCheckRollup: control.checks || [],
+    views: 0,
   };
   prs[number] = pr;
   save();
@@ -50,11 +67,29 @@ const pr = prs[rest[0]];
 if (!pr) { process.stderr.write(`fake gh: no PR ${rest[0]}\n`); process.exit(1); }
 
 if (verb === 'view') {
-  process.stdout.write(JSON.stringify({
+  const fields = flag('--json');
+  if (!fields) {
+    process.stderr.write('GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience, see: https://github.blog/changelog/2024-05-23-sunset-notice-projects-classic/. (repository.pullRequest.projectCards)\n');
+    process.exit(1);
+  }
+  if (pr.state === 'OPEN' && Array.isArray(control.checksSequence) && control.checksSequence.length) {
+    const i = Math.min(pr.views, control.checksSequence.length - 1);
+    pr.statusCheckRollup = control.checksSequence[i];
+    pr.views++;
+    save();
+  }
+  const all = {
     number: pr.number, url: pr.url, state: pr.state,
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
     statusCheckRollup: pr.statusCheckRollup,
-  }) + '\n');
+    headRefName: pr.head, baseRefName: pr.base, title: pr.title, body: pr.body,
+  };
+  const out = {};
+  for (const f of fields.split(',')) {
+    if (!(f in all)) { process.stderr.write(`Unknown JSON field: "${f}"\n`); process.exit(1); }
+    out[f] = all[f];
+  }
+  process.stdout.write(JSON.stringify(out) + '\n');
   process.exit(0);
 }
 
