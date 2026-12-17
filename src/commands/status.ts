@@ -7,8 +7,10 @@ export function readiness(step: Step, state: RoadmapState): string {
   switch (own.state) {
     case 'running':
       return 'running';
-    case 'pr-open':
-      return own.pr ? `waiting on human: review PR #${own.pr}` : 'waiting on human: review PR';
+    case 'pr-open': {
+      const base = own.pr ? `waiting on human: review PR #${own.pr}` : 'waiting on human: review PR';
+      return own.reason ? `${base} (${own.reason})` : base;
+    }
     case 'waiting':
       return `waiting on human: gate (autopilot done ${state.roadmap} ${step.id})`;
     case 'blocked':
@@ -18,7 +20,7 @@ export function readiness(step: Step, state: RoadmapState): string {
       return 'finished';
     case 'pending': {
       const unmet = step.depends.filter((d) => !FINISHED.includes(state.steps[d]?.state ?? 'pending'));
-      if (unmet.length === 0) return 'ready';
+      if (unmet.length === 0) return own.reason ? `ready; last run: ${own.reason}` : 'ready';
       return `waiting on ${unmet.map((d) => `${d} (${state.steps[d]?.state ?? 'unknown'})`).join(', ')}`;
     }
   }
@@ -36,9 +38,10 @@ export function statusCommand(args: string[]): number {
   const { state, added } = syncState(name, roadmap.steps);
   if (added.length) console.log(`state: added ${added.length} step(s): ${added.join(', ')}\n`);
 
-  const rows: string[][] = [['id', 'mode', 'state', 'depends', 'ready']];
+  const rows: string[][] = [['id', 'mode', 'state', 'rounds', 'pr', 'depends', 'ready']];
   for (const s of roadmap.steps) {
-    rows.push([s.id, s.mode ?? '?', state.steps[s.id].state, s.depends.join(',') || '-', readiness(s, state)]);
+    const st = state.steps[s.id];
+    rows.push([s.id, s.mode ?? '?', st.state, String(st.rounds), st.pr ? `#${st.pr}` : '-', s.depends.join(',') || '-', readiness(s, state)]);
   }
   const orphan = Object.keys(state.steps).filter((id) => !roadmap.steps.some((s) => s.id === id));
   console.log(table(rows));

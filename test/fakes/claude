@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+// Fake `claude` for tests. Reads the prompt from stdin, records the call and
+// plays the next scripted response from $FAKE_CLAUDE_DIR/queue.json.
+//
+// Queue item fields (all optional):
+//   files:      { "rel/path": "content" | null }  written (or deleted) in cwd
+//   run:        [ "shell command", ... ]            run in cwd (to misbehave: commit, checkout ...)
+//   writeFile:  "absolute path"                     written outside cwd (to touch a sibling)
+//   result:     string | object                      the result text; an object is also structured_output
+//   session_id: string                               default: resumed id, else "sess-<call index>"
+//   subtype, is_error, exit, stderr, sleepMs, noOutput
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+
+const dir = process.env.FAKE_CLAUDE_DIR;
+if (!dir) { process.stderr.write('fake claude: FAKE_CLAUDE_DIR is not set\n'); process.exit(1); }
+const stdin = fs.readFileSync(0, 'utf8');
+const args = process.argv.slice(2);
+const counterFile = path.join(dir, 'next');
+const n = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8')) : 0;
+fs.writeFileSync(counterFile, String(n + 1));
+fs.mkdirSync(path.join(dir, 'calls'), { recursive: true });
+const envKeys = ['CLOUDSDK_CONFIG', 'XDG_CONFIG_HOME', 'DOCKER_CONFIG', 'GOOGLE_APPLICATION_CREDENTIALS', 'FIREBASE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'CLAUDE_CODE_MESSAGING_TOKEN', 'FAKE_MARKER'];
+const env = {};
+for (const k of envKeys) if (k in process.env) env[k] = process.env[k];
+const resumeAt = args.indexOf('--resume');
+fs.writeFileSync(path.join(dir, 'calls', `${n}.json`), JSON.stringify({ n, args, stdin, cwd: process.cwd(), env, resumed: resumeAt >= 0 ? args[resumeAt + 1] : null }, null, 2));
+
+const queue = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'));
+const item = queue[n];
+if (!item) { process.stderr.write(`fake claude: no scripted response for call ${n}\n`); process.exit(1); }
+
+for (const [rel, content] of Object.entries(item.files || {})) {
+  const p = path.join(process.cwd(), rel);
+  if (content === null) fs.rmSync(p, { force: true });
+  else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content); }
+}
+if (item.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, item.sleepMs);
+for (const cmd of item.run || []) {
+  cp.execSync(cmd, { cwd: process.cwd(), stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'fake', GIT_AUTHOR_EMAIL: 'f@f', GIT_COMMITTER_NAME: 'fake', GIT_COMMITTER_EMAIL: 'f@f' } });
+}
+if (item.writeFile) fs.writeFileSync(item.writeFile, 'touched by the session\n');
+
+if (item.stderr) process.stderr.write(item.stderr);
+if (!item.noOutput) {
+  const sid = item.session_id || (resumeAt >= 0 ? args[resumeAt + 1] : `sess-${n}`);
+  const out = {
+    type: 'result',
+    subtype: item.subtype || 'success',
+    is_error: Boolean(item.is_error),
+    result: typeof item.result === 'string' ? item.result : item.result === undefined ? '' : JSON.stringify(item.result),
+    session_id: sid,
+    num_turns: 3,
+    total_cost_usd: 0.05,
+  };
+  if (item.result && typeof item.result === 'object') out.structured_output = item.result;
+  process.stdout.write(JSON.stringify(out) + '\n');
+}
+process.exit(item.exit || 0);

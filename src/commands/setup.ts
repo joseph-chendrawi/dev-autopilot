@@ -3,6 +3,7 @@ import path from 'node:path';
 import { loadConfig, repoFolderName } from '../config.js';
 import { checkoutBase, git, remoteBranchExists, run } from '../git.js';
 import { dirs } from '../paths.js';
+import { copyLocalFiles } from '../localfiles.js';
 import { UsageError } from '../load.js';
 
 export function setupCommand(args: string[]): number {
@@ -47,6 +48,15 @@ export function setupCommand(args: string[]): number {
       checkoutBase(dir, repo.base);
       const head = git(dir, ['rev-parse', '--short', 'HEAD']).stdout.trim();
       console.log(`checked out ${repo.base} at ${head}`);
+
+      for (const a of copyLocalFiles(dir, repo)) {
+        if (a.action === 'copied') console.log(`local file ${a.file}: copied from ${repo.localFilesFrom}`);
+        else if (a.action === 'same') console.log(`local file ${a.file}: up to date`);
+        else {
+          console.log(`local file ${a.file}: REFUSED, ${a.reason}`);
+          failed++;
+        }
+      }
     } catch (e) {
       console.log(`FAILED: ${(e as Error).message}`);
       failed++;

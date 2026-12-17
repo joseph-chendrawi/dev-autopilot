@@ -19,8 +19,11 @@ export interface StepState {
   updatedAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-  /** Why a step is blocked, when it is. */
+  /** Why a step is blocked, why a pending step stopped last time, or why a PR was left open. */
   reason: string | null;
+  /** Claude Code session id of the implementer, kept so follow-ups resume it. */
+  sessionId?: string | null;
+  prUrl?: string | null;
 }
 
 export interface RoadmapState {
@@ -48,6 +51,8 @@ export function newStepState(now = new Date().toISOString()): StepState {
     startedAt: null,
     finishedAt: null,
     reason: null,
+    sessionId: null,
+    prUrl: null,
   };
 }
 

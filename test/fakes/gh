@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Fake `gh` for tests: pr create / pr view / pr merge against a bare repo.
+// $FAKE_GH_DIR holds prs.json, control.json ({ "checks": [...] } for new PRs)
+// and calls/. $FAKE_GH_ORIGIN is the bare repository that `pr merge` merges in.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const cp = require('child_process');
+
+const dir = process.env.FAKE_GH_DIR;
+if (!dir) { process.stderr.write('fake gh: FAKE_GH_DIR is not set\n'); process.exit(1); }
+const args = process.argv.slice(2);
+fs.mkdirSync(path.join(dir, 'calls'), { recursive: true });
+const counterFile = path.join(dir, 'next');
+const n = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8')) : 0;
+fs.writeFileSync(counterFile, String(n + 1));
+fs.writeFileSync(path.join(dir, 'calls', `${n}.json`), JSON.stringify({ n, args, cwd: process.cwd() }, null, 2));
+
+const prsFile = path.join(dir, 'prs.json');
+const prs = fs.existsSync(prsFile) ? JSON.parse(fs.readFileSync(prsFile, 'utf8')) : {};
+const control = fs.existsSync(path.join(dir, 'control.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'control.json'), 'utf8')) : {};
+const save = () => fs.writeFileSync(prsFile, JSON.stringify(prs, null, 2));
+const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'gh', GIT_AUTHOR_EMAIL: 'gh@gh', GIT_COMMITTER_NAME: 'gh', GIT_COMMITTER_EMAIL: 'gh@gh' };
+const git = (cwd, cmd) => cp.execSync(`git ${cmd}`, { cwd, stdio: 'pipe', env: gitEnv }).toString().trim();
+
+const [group, verb, ...rest] = args;
+if (group !== 'pr') { process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`); process.exit(1); }
+
+if (verb === 'create') {
+  const number = Object.keys(prs).length + 1;
+  const pr = {
+    number,
+    url: `https://github.com/test/repo/pull/${number}`,
+    state: 'OPEN',
+    base: flag('--base'),
+    head: flag('--head'),
+    title: flag('--title'),
+    body: fs.readFileSync(flag('--body-file'), 'utf8'),
+    mergeCommit: null,
+    statusCheckRollup: control.checks || [],
+  };
+  prs[number] = pr;
+  save();
+  process.stdout.write(`${pr.url}\n`);
+  process.exit(0);
+}
+
+const pr = prs[rest[0]];
+if (!pr) { process.stderr.write(`fake gh: no PR ${rest[0]}\n`); process.exit(1); }
+
+if (verb === 'view') {
+  process.stdout.write(JSON.stringify({
+    number: pr.number, url: pr.url, state: pr.state,
+    mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+    statusCheckRollup: pr.statusCheckRollup,
+  }) + '\n');
+  process.exit(0);
+}
+
+if (verb === 'merge') {
+  if (pr.state !== 'OPEN') { process.stderr.write(`fake gh: PR ${pr.number} is ${pr.state}\n`); process.exit(1); }
+  const origin = process.env.FAKE_GH_ORIGIN;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-gh-'));
+  git(tmp, `clone -q ${origin} work`);
+  const work = path.join(tmp, 'work');
+  git(work, `checkout -q ${pr.base}`);
+  if (args.includes('--squash')) {
+    git(work, `merge --squash origin/${pr.head}`);
+    git(work, `commit -q -m "${pr.title.replace(/"/g, '')}"`);
+  } else if (args.includes('--rebase')) {
+    git(work, `rebase -q origin/${pr.head}`);
+  } else {
+    git(work, `merge -q --no-ff -m "Merge PR #${pr.number}" origin/${pr.head}`);
+  }
+  git(work, `push -q origin ${pr.base}`);
+  if (args.includes('--delete-branch')) git(work, `push -q origin --delete ${pr.head}`);
+  pr.mergeCommit = git(work, 'rev-parse HEAD');
+  pr.state = 'MERGED';
+  pr.mergedAt = new Date().toISOString();
+  save();
+  fs.rmSync(tmp, { recursive: true, force: true });
+  process.stdout.write(`✓ Merged pull request #${pr.number}\n`);
+  process.exit(0);
+}
+process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
+process.exit(1);

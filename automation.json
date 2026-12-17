@@ -1,11 +1,28 @@
 {
   "repos": {
-    "nest":    { "url": "https://github.com/Tumla-Ltd/tumla_nest.git",    "base": "dev-auto", "baseFrom": "dev-joseph" },
-    "flutter": { "url": "https://github.com/Tumla-Ltd/tumla_flutter.git", "base": "dev-auto", "baseFrom": "dev-joseph" }
+    "nest": {
+      "url": "https://github.com/Tumla-Ltd/tumla_nest.git",
+      "base": "dev-auto",
+      "baseFrom": "dev-joseph",
+      "localFilesFrom": "~/code/tumla_nest",
+      "localFiles": [
+        "functions/firebase.config.json"
+      ]
+    },
+    "flutter": {
+      "url": "https://github.com/Tumla-Ltd/tumla_flutter.git",
+      "base": "dev-auto",
+      "baseFrom": "dev-joseph",
+      "localFilesFrom": "~/code/tumla_flutter",
+      "localFiles": [
+        "config/app_config.json"
+      ]
+    }
   },
   "maxFollowUps": 3,
   "merge": "squash",
   "checkGraceSeconds": 60,
   "checkTimeoutMinutes": 45,
+  "sessionTimeoutMinutes": 60,
   "notify": "telegram"
 }

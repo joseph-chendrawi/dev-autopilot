@@ -1,6 +1,7 @@
 import { CommandError } from './git.js';
 import { UsageError } from './load.js';
 import { preflightCommand } from './commands/preflight.js';
+import { runCommand } from './commands/run.js';
 import { setupCommand } from './commands/setup.js';
 import { statusCommand } from './commands/status.js';
 import { validateCommand } from './commands/validate.js';
@@ -11,6 +12,8 @@ usage:
   autopilot validate <roadmap>        parse and validate roadmaps/<roadmap>.md
   autopilot setup [--create-base]     clone repos into repos/ and check out the base branch
   autopilot preflight <roadmap>       run the roadmap's Preflight commands on the base branch
+  autopilot run <roadmap> [--only <step>] [--no-merge]
+                                      run every ready step: session, verify, verifier, PR, merge, tag
   autopilot status <roadmap>          show each step's state and what it waits on
 `;
 
@@ -18,6 +21,7 @@ const commands: Record<string, (args: string[]) => number> = {
   validate: validateCommand,
   setup: setupCommand,
   preflight: preflightCommand,
+  run: runCommand,
   status: statusCommand,
 };
 
