@@ -98,7 +98,7 @@ depends: []
 
 **Prompt**
 1. `functions/src/triggers/trips.ts`: replace the per-invocation `new Redis(...)` in `emitToRedis` with a module-level lazily created client that is reused across invocations and has an `error` event handler that logs `message` only. Wrap the publish in try/catch so a Redis failure is logged and the trigger continues to the `shareOrVisible` default write and the trip-match notification path. Keep the hardcoded connection values where they are for now (removal is a later step); do not print them.
-2. `functions/Dockerfile`: base image `node:22-alpine` (both build and runtime stages if multi-stage). Update any `engines` field in `functions/package.json` to `>=22`.
+2. `functions/Dockerfile`: base image `node:22-alpine` (both build and runtime stages if multi-stage). Leave `engines.node` in `functions/package.json` as the exact version `22` (Firebase rejects a range on deploy).
 3. Tests: with a Redis client whose `publish` rejects, the trigger still performs the Firestore write and calls the notification function; the client is created once across two invocations.
 4. `README.md`: note the Node 22 image. `BACKLOG.md`: tick "Cloud Run Node 18 → 22" and the trigger connection leak.
 
@@ -113,19 +113,46 @@ cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && np
 cd functions && grep -q "node:22-alpine" Dockerfile && ! grep -q "node:18" Dockerfile
 ```
 
+### 0d — Trigger Redis error handler and userGroupsStatus guard
+
+```yaml
+repo: nest
+branch: fix/socket-robustness-gaps
+mode: auto
+depends: [0a, 0b]
+```
+
+**Goal:** Close the two gaps left by the hand-made robustness PR (#17): the trips trigger's Redis client has no error listener, and the `userGroupsStatus` guard ignores non-object values and logs nothing.
+
+**Prompt**
+1. `functions/src/triggers/trips.ts`: the module-level Redis client is created without an `error` listener, so ioredis prints its own "Unhandled error event" with the full error. Attach an `error` handler when the client is created that logs `err.message` only (no stack, no connection options). Do not change the existing behaviour around it: one client per function instance, and on a failed publish the client is disconnected and dropped so the next write starts fresh.
+2. `functions/src/socket/socket.service.ts`, in the `visible/users` user-doc snapshot where `userGroupsStatus` is read: when the field is missing, null or not a plain object (for example a string, a number or an array), treat it as no groups and log one line with the user id and the reason, never the document. A missing field keeps today's result (an empty list).
+3. Tests: in the trips trigger spec, the client is created with an `error` listener, and emitting `error` on the fake client logs only the message and does not throw. In the socket service spec, a `userGroupsStatus` that is a string or an array yields an empty list and exactly one log line, and a missing field does the same.
+4. `README.md`: add the new log lines to the runtime log table. `BACKLOG.md` unchanged unless an item covers these.
+
+**Done when**
+- The Redis client in `triggers/trips.ts` has an `error` listener that logs the message only, asserted by a spec.
+- A spec asserts that a non-object `userGroupsStatus` gives an empty list and one log line.
+- No other behaviour of the trigger or of `visible/users` changes (existing specs unchanged and green).
+
+**Verify**
+```bash
+cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npm run lint && npx jest src --silent
+```
+
 ### 0c — Deploy robustness fixes to dev
 
 ```yaml
 repo: nest
 branch: none
 mode: gated
-depends: [0a, 0b]
+depends: [0a, 0b, 0d]
 ```
 
-**Goal:** Dev Cloud Run and dev Cloud Functions run the 0a/0b code.
+**Goal:** Dev Cloud Run and dev Cloud Functions run the 0a/0b/0d code.
 
 **Gate**
-- [ ] In your working copy, check out tag `auto/socket/0b` (the head of `dev-auto` already holds later steps).
+- [ ] In your working copy, check out tag `auto/socket/0d` (the head of `dev-auto` already holds later steps).
 - [ ] From `functions/`, with the four gitignored files in place: `npm run deploy:run`.
 - [ ] `npx firebase-tools@15 deploy --only functions:onWriteTripTrigger --project tumla2020`.
 
@@ -148,7 +175,7 @@ depends: [0a]
 **Prompt**
 Create `tools/stress/` at the repo root (not under `functions/`): own `package.json` (Node 22, TypeScript via `tsx`, `socket.io-client`, `firebase-admin`), `tsconfig.json`, `.gitignore` with `service-account.json` and `results/*.local.json`. Model conventions on `../tumla_flutter/tools/qa_fixture/` (read it): `--project` required, refuse `tumla-prod` unless `--allow-prod`, `--dry-run` prints actions only, `QA_*` env for secrets.
 1. `seed.ts` / `teardown.ts`: create or remove 200 users `qa-stress-001..200` (Firestore `users/{uid}` docs shaped like the app's user model, plus Firebase Auth users with password from `QA_STRESS_PASSWORD`), 4 user groups `qa-stress-group-1..4` with 50 members each, 3 trips per user; every document carries `isTestData: true` and `qaFixture: 'stress'`; a manifest at `qa_fixtures/stress` lists created ids; teardown deletes only what the manifest lists.
-2. `run.ts`: flags `--url`, `--n` (10|50|200), `--hold` seconds (default 300), `--ramp` seconds (default 30), `--cold`, `--out`, `--allow-live`. Refuse any URL that equals the value in `functions/.env` `SOCKET_LIVE_URL` or that lacks a `stress---` Cloud Run tag prefix unless `--allow-live`. Per socket: connect websocket-only with `auth: { 'x-api-key': process.env.X_API_KEY }`, emit `visible/users` and `visible/trips` with `{ id: uuid, userId }`, record connect time, time to first `client-<event>-<id>`, time to full (payload contains all expected fixture ids for that user), emit count and bytes. During the hold, write one trip and one user doc with firebase-admin and record fan-out latency to every socket. Output JSON with p50/p95/max per metric, `n`, git SHA, URL, Cloud Run revision from the `x-cloud-run-revision` response header if present.
+2. `run.ts`: flags `--url`, `--n` (10|50|200), `--hold` seconds (default 300), `--ramp` seconds (default 30), `--cold`, `--out`, `--allow-live`. Refuse any URL whose host does not start with the Cloud Run tag prefix `stress---` unless `--allow-live` is given. Do not read `functions/.env`: it does not exist in this clone. Per socket: connect websocket-only with `auth: { 'x-api-key': process.env.X_API_KEY }`, emit `visible/users` and `visible/trips` with `{ id: uuid, userId }`, record connect time, time to first `client-<event>-<id>`, time to full (payload contains all expected fixture ids for that user), emit count and bytes. During the hold, write one trip and one user doc with firebase-admin and record fan-out latency to every socket. Output JSON with p50/p95/max per metric, `n`, git SHA, URL, Cloud Run revision from the `x-cloud-run-revision` response header if present.
 3. `metrics.ts`: given a result file, query Cloud Monitoring for its time window: Cloud Run `instance_count`, `cpu/utilizations`, `memory/utilizations`; Firestore `snapshot_listeners` and document reads; append under `server`. Skip with a warning if the Monitoring API is not reachable.
 4. `compare.ts`: two result files → table of p50/p95 deltas.
 5. Tests: a Jest config in `tools/stress`; unit tests for the result aggregation (percentiles), the expected-id computation per user, and `run.ts` against an in-process socket.io server that replays recorded payloads (no network).
@@ -178,7 +205,7 @@ depends: [0c, 1a]
 
 **Gate**
 - [ ] In `tools/stress`: `npm run seed -- --project tumla2020`.
-- [ ] Build the server from tag `auto/socket/0b` (not the head of `dev-auto`) and deploy it as `gcloud run deploy tumlanestjs --tag stress --no-traffic ...` (commands in `tools/stress/README.md`).
+- [ ] Build the server from tag `auto/socket/0d` (not the head of `dev-auto`) and deploy it as `gcloud run deploy tumlanestjs --tag stress --no-traffic ...` (commands in `tools/stress/README.md`).
 - [ ] Run `run.ts` with `--n 10` and `--n 50` warm, then `--n 200 --cold` right after a fresh revision.
 - [ ] Run `metrics.ts` on each result.
 - [ ] Commit the three files as `results/baseline-<sha>-<n>.json` on a branch and merge to `dev-auto`.
@@ -283,7 +310,7 @@ depends: [2a, 2c]
 **Prompt**
 1. Determine the user fields the Flutter app actually reads for directory rows: read `../tumla_flutter/lib/infrastructure/user/` DTOs (`fromJson`) and any directory/contact widgets that read user maps. Write the list to `functions/src/socket/specs/user-fields.ts` as `USER_PUBLIC_FIELDS` with a comment naming the Flutter files it was derived from. It must exclude `email`, `phone`, `phoneNumber`, `telegramToken` and any token/credential field; if the app reads `email` for display, include it and say so in the PR.
 2. `functions/src/socket/specs/visible-users.spec-def.ts`: a `StreamSpec` with dependency `users/{uid}`, one query per approved group (same query as today's `socket.service.ts` `visible/users` path), `project` = unique by id, each doc reduced to `USER_PUBLIC_FIELDS`, `emitWhen: 'all-ready'`.
-3. Gateway: route `visible/users` to `SocketSubscriptions.open` with the uid from `socket.data.uid` or, when absent, payload `userId` (keep 2a's rule). Remove the old `visible/users` implementation from `socket.service.ts`; `closeAll` on disconnect.
+3. Gateway: route `visible/users` to `SocketSubscriptions.open` with the uid from `socket.data.uid` or, when absent, payload `userId` (keep 2a's rule). Remove the old `visible/users` implementation from `socket.service.ts`. Disconnects are handled today by `socket.on('disconnect')` inside `socket.service.ts`, not by the gateway: call `SocketSubscriptions.closeAll(socket)` from that handler, exactly once per socket.
 4. Tests: payload contains only allowlisted fields (fixture docs with `email` and `telegramToken` must not appear); no empty emit precedes the first full emit; group change adds a query without re-emitting empty; disconnect zeroes `stats()`.
 5. `README.md`: document the allowlist file and the no-empty-emit change. `BACKLOG.md`: tick "visible/users emits [] on each user snapshot" and "directory payload leaks email/phone".
 
@@ -370,8 +397,8 @@ depends: [2d]
 2. Env `TRIPS_SOURCE` = `cache` (default) | `shadow` | `firestore`, read through the existing config pattern; optional `TRIPS_SHADOW_UIDS` comma list to limit shadow to some uids.
    - `cache`: today's path, unchanged.
    - `firestore`: gateway opens the trips `StreamSpec`; the cache path is not used for this request.
-   - `shadow`: today's path emits as usual; the `StreamSpec` also runs for the same request (if uid is in `TRIPS_SHADOW_UIDS` or the list is empty); 2 s after both have delivered once, compare id sets and per-id `updatedAt`; log one structured line `trips-shadow-diff` with `uid`, `onlyInCache: n`, `onlyInFirestore: n`, `updatedAtMismatch: n`, and up to 10 example ids; increment an in-memory counter exposed by `stats()`.
-3. Keep the per-request keying fix: subscriptions are keyed by `(socket, requestId)`, so a second `visible/trips` with a different id on the same socket does not stop the first.
+   - `shadow`: today's path emits as usual; the `StreamSpec` also runs for the same request (if uid is in `TRIPS_SHADOW_UIDS` or the list is empty); the cache path emits twice per change (own trips first, then the full list), so compare against its latest emit: 2 s after the last emit from either side, compare id sets and per-id `updatedAt`; log one structured line `trips-shadow-diff` with `uid`, `onlyInCache: n`, `onlyInFirestore: n`, `updatedAtMismatch: n`, and up to 10 example ids; increment an in-memory counter exposed by `SocketSubscriptions.stats()`.
+3. Per-request keying: on the StreamSpec side (`firestore` and `shadow`), subscriptions are keyed by `(socket, requestId)` through `SocketSubscriptions`, so a second `visible/trips` with a different id on the same socket does not stop the first. The cache path keys its cache subscriptions per socket today (a second request replaces the first); leave that as it is.
 4. Tests: chunking at 30 with de-duplicated uids; own trips included; `TRIPS_SOURCE=firestore` never touches `CacheService`; `shadow` emits the cache result and logs a diff line with correct counts for a constructed mismatch; `cache` path unchanged (existing tests pass).
 5. `README.md`: document `TRIPS_SOURCE`, `TRIPS_SHADOW_UIDS`, the rollout (cache → shadow → firestore) and how to read `trips-shadow-diff`. `BACKLOG.md`: note the deferred `shareOrVisible` decision.
 
@@ -446,10 +473,10 @@ depends: [4a]
 **Goal:** Delete the cache path, the Redis dependency and the publish from the trigger. `TRIPS_SOURCE` is gone; trips are always served by the `StreamSpec`.
 
 **Prompt**
-1. Delete `functions/src/socket/cache.service.ts`, the `REDIS` provider in `socket/socket.module.ts`, every `ioredis` import, `emitToRedis` and its call in `functions/src/triggers/trips.ts` (keep the `shareOrVisible` default write and the trip-match notification path), the `redis` service in `functions/docker-compose.yml`, the "Install Redis" step in `functions/Server Setup.md`, and `ioredis` from `functions/package.json` (`npm uninstall ioredis`). Remove `TRIPS_SOURCE`, `TRIPS_SHADOW_UIDS` and the shadow comparison code; the gateway always opens the trips `StreamSpec`.
+1. Delete `functions/src/socket/cache.service.ts`, the `REDIS` provider in `socket/socket.module.ts`, every `ioredis` import, `emitToRedis` and its call in `functions/src/triggers/trips.ts` (keep the `shareOrVisible` default write and the trip-match notification path), the `redis` service in `functions/docker-compose.yml`, the "Install Redis" step in `functions/Server Setup.md`, and `ioredis` from `functions/package.json` (`npm uninstall ioredis`). Remove `TRIPS_SOURCE`, `TRIPS_SHADOW_UIDS` and the shadow comparison code; the gateway always opens the trips `StreamSpec`. Also delete what exists only for the cache in `socket.service.ts`: `loadBigCache`, `bigCacheRetryTimer`, the `destroyed` flag, the `BIG_CACHE_RETRY_*` exports and the cache-only parts of `onModuleDestroy`, with their specs; and the `jest.mock('ioredis')` in `triggers/trips.spec.ts`.
 2. Keep the `user_groups` collection listener only if something other than the removed cache used it; otherwise remove it and its shutdown handling.
 3. Tests: delete cache/shadow specs; the trips spec, trigger spec and module boot spec pass; a spec asserts `onWriteTripTrigger` performs its Firestore write and notification call with no Redis module loaded (`jest.mock('ioredis')` must not be needed anywhere).
-4. `README.md`: remove Redis from setup, env and architecture sections; `BACKLOG.md`: tick Redis password, cache cold start, stale cache, trigger coupling; add "Retire the Redis Cloud database (gated)".
+4. `README.md`: remove Redis from setup, env and architecture sections, and the trips-cache and Redis rows from the runtime log table; `BACKLOG.md`: remove the items this makes moot (double `visible/trips` emit, ioredis retry budget), tick Redis password, cache cold start, stale cache, trigger coupling; add "Retire the Redis Cloud database (gated)".
 
 **Done when**
 - `grep -rn "ioredis\|event_channel\|TRIPS_SOURCE" functions/src functions/package.json` returns nothing.
@@ -486,6 +513,7 @@ Evidence:
 - The Redis Cloud console shows no database.
 
 ## Decisions
+- 0a and 0b were done by hand in PR #17 before the run and adopted at commit `0215107`; step 0d closes the two gaps an audit found. Accepted differences from their prompts: cache-load backoff is 5 s doubling to 5 min; the guard logs a free-text reason and a short hash of a wrong key; `connection_error` logs no URL; `engines.node` stays `22`; there is no `SocketService.stats()` (2c adds `SocketSubscriptions.stats()`).
 - Trips visibility semantics stay as today through this roadmap: own trips plus trips of every member of the user's approved groups, `shareOrVisible` ignored server-side, duplicates removed by id. Filtering on `shareOrVisible` server-side is a separate decision (privacy improvement that changes which rows the client receives).
 - Group membership is resolved with `userId in` chunks of 30; a denormalised `ownerGroupIds` array on trips is only considered if 4a shows more than ~10 listeners per socket.
 - The Redis password is not rotated by choice; exposure ends at 5b.
