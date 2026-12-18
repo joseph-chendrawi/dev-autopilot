@@ -408,6 +408,35 @@ Evidence:
 - Before the flag: Cloud Run logs show no `key-only connection` lines for your sessions and no `invalid-id-token`.
 - After the flag: the key-only client shows `missing-id-token` in the logs.
 
+### 2h — One socket connection per sign-in
+
+```yaml
+repo: flutter
+branch: fix/socket-single-connect
+mode: auto
+depends: [2b]
+```
+
+**Goal:** Signing in opens one socket connection, not two. Server logs from 2026-12-18 show that on every sign-in the app connects with a valid token, drops that connection about half a second later and connects again about three seconds after that, so Directory and Trips arrive about three seconds late.
+
+**Prompt**
+In `lib/infrastructure/core/socket_io.dart` (class `FirebaseSocketIO`), step 2b made the socket reconnect when `FirebaseAuth.instance.idTokenChanges()` emits. First find why a sign-in produces connect, disconnect, connect: the likely cause is that an `idTokenChanges` emission right after sign-in is treated as a change although the open connection already carries that user's current token. Then:
+1. Remember what the current connection was opened with (the uid and the token). On an `idTokenChanges` emission, reconnect only when the signed-in user changed or the token differs from the one in use. An emission carrying the token already in use does nothing.
+2. Signing in from a signed-out state results in exactly one connection, and it carries the token. This must also hold when the earlier signed-out connection was refused by the server with `missing-id-token` (the dev server now requires tokens). No fixed delay before connecting.
+3. A refreshed token for the same user still reconnects once, as in 2b. The `invalid-id-token` and `missing-id-token` handling from 2b is unchanged, and so is the signed-out behaviour.
+4. Tests in `test/infrastructure/core/socket_io_test.dart`: sign-in from signed-out gives exactly one connect, with the token; a repeated emission of the same token gives no reconnect; a refreshed token for the same user gives exactly one reconnect; sign-in after a `missing-id-token` refusal gives exactly one connect with the token.
+5. `docs/MIGRATION_NOTES.md`: one paragraph in the "Socket ID token" section.
+
+**Done when**
+- The four cases above are asserted by specs that count connect calls.
+- The 2b specs still pass unchanged, apart from ones that asserted the double connect.
+
+**Verify**
+```bash
+fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test test/infrastructure/core
+fvm flutter test
+```
+
 ### 3a — visible/trips on the primitive behind TRIPS_SOURCE, with shadow mode
 
 ```yaml
