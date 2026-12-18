@@ -354,22 +354,49 @@ cd tools/stress && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit &&
 cd tools/stress && npx tsx run.ts --help | grep -q -- "--auth"
 ```
 
+### 2g — Keep email and phone in the directory payload
+
+```yaml
+repo: nest
+branch: feat/directory-contact-fields
+mode: auto
+depends: [2d]
+```
+
+**Goal:** The directory keeps sending `email` and `phone`, which the app shows on the yearbook section-profile tile and uses in directory search. Removing contact details from the directory is a separate product decision (see Decisions).
+
+**Prompt**
+1. `functions/src/socket/specs/user-fields.ts`: add `email` and `phone` to `USER_PUBLIC_FIELDS`. Update the file comment: both are kept on purpose because the Flutter app reads them from directory rows (the yearbook section-profile tile subtitle, and the search in the filtered-visible-users blocs). Everything else stays excluded: `phoneNumber`, `telegramToken`, FCM tokens and any other token or credential field.
+2. Tests in `functions/src/socket/specs/visible-users.spec-def.spec.ts`: emitted rows carry `email` and `phone` when the user doc has them; token fields still never appear; update the assertions that compare rows with the allowlist.
+3. `README.md` (the visible/users sub-section): say that the directory sends email and phone to members of the requester's approved groups, by decision. `BACKLOG.md`: reword the "directory payload leaks email/phone" entry (tokens are no longer sent; email and phone are kept by decision) and add an item "Decide whether the directory should stop sending email and phone (needs a Flutter change to the yearbook tile and the directory search)".
+
+**Done when**
+- `USER_PUBLIC_FIELDS` contains `email` and `phone`, and none of `phoneNumber`, `telegramToken` or any token field.
+- A spec asserts that `email` and `phone` are present in emitted rows and that token fields are absent.
+- Nothing else about `visible/users` changes.
+
+**Verify**
+```bash
+cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npm run lint && npx jest src --silent
+cd functions && ! grep -nE "telegramToken|phoneNumber" src/socket/specs/user-fields.ts
+```
+
 ### 2e — Deploy auth + Directory, verify on devices, then require tokens
 
 ```yaml
 repo: nest
 branch: none
 mode: gated
-depends: [0c, 2b, 2d, 2f]
+depends: [0c, 2b, 2d, 2f, 2g]
 ```
 
-**Goal:** Dev server runs 2a/2d; dev web and Android builds with 2b connect with ID tokens; then `SOCKET_REQUIRE_ID_TOKEN=true`.
+**Goal:** Dev server runs 2a/2d/2g; dev web and Android builds with 2b connect with ID tokens; then `SOCKET_REQUIRE_ID_TOKEN=true`.
 
 **Gate**
 In order:
 - [ ] If 2d was merged without review, read its entry in the report first.
-- [ ] Check out tag `auto/socket/2d` and run `npm run deploy:run`.
-- [ ] Open the dev web app and a Play internal build that include 2b. Directory loads.
+- [ ] Check out tag `auto/socket/2g` and run `npm run deploy:run`.
+- [ ] Open the dev web app and a Play internal build that include 2b. Directory loads, and the yearbook section-profile tile still shows email or phone.
 - [ ] Sign out and in again. Directory reloads.
 - [ ] Wait for one token refresh (≈1 h, or force it). Directory still updates.
 - [ ] Run `tools/stress/run.ts --n 10 --allow-live` against the live tag. Fixture users still get payloads.
@@ -519,12 +546,14 @@ Evidence:
 - The Redis password is not rotated by choice; exposure ends at 5b.
 - Debugging another user's data is never done through the socket: use a script with the service account, or an admin HTTP endpoint added later.
 - Dev only. Both Flutter flavors currently use the dev socket URL; the prod server is a separate task.
+- The directory keeps sending `email` and `phone` (decided 2026-12-18, step 2g): the app shows them on the yearbook section-profile tile and searches on email, and both app flavors use this server. Removing them needs a Flutter change first and is listed under Later.
 - Key-only socket connections are accepted until 2e flips `SOCKET_REQUIRE_ID_TOKEN`; after that, builds older than 2b cannot connect.
 
 ## Later
 - Prod: separate Cloud Run service, prod socket URL in the Flutter prod flavor, prod `WEB_BASE_URL`, `X_API_KEY` present in the prod functions env.
 - Firestore security rules (public read on `users`, `user_credentials`, `trips`, `user_groups`, `photos`) — next P0 after this roadmap.
 - `shareOrVisible` server-side filtering decision.
+- Stop sending `email` and `phone` in the directory: needs the yearbook tile and the directory search in the Flutter app to get them another way first.
 - Cloud Run 3600 s request timeout cuts every socket hourly; evaluate once listeners are cheap to rebuild.
 - `visible/users` field allowlist may need widening if a screen reads a field not in `USER_PUBLIC_FIELDS`; the PR for 2d lists the source files it was derived from.
 - Admin HTTP endpoint for support debugging (API key + admin uid claim).
