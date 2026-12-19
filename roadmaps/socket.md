@@ -709,6 +709,34 @@ Step 6a found that `lib/presentation/trip/trips_overview/widgets/trip_list_view.
 fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test
 ```
 
+### 6c — Make the trips skeleton visible
+
+```yaml
+repo: flutter
+branch: fix/skeleton-image-card-width
+mode: auto
+depends: [6b]
+```
+
+**Goal:** The grey placeholder cards on the trips list are actually drawn. Since they were added (PR #55) each one has been laid out 0 px wide and 120 px high, so nothing is painted; the tests only checked that the widgets exist.
+
+**Prompt**
+In `lib/presentation/core/skeleton.dart`: the `imageCard` preset is `SkeletonBox(height: 120, radius: 8)` with no width (around lines 220-223). `SkeletonList` puts its rows in a `Column` with the default `crossAxisAlignment` (around line 253), so each row gets a loose width, and a `DecoratedBox` without a child then sizes itself to zero width. `listTile` and `textBlock` are unaffected because their shapes get a width another way.
+1. Give the `imageCard` box the full available width (`width: double.infinity`). Do not change the `Column`'s alignment, which would alter how the other presets are laid out.
+2. The doc comment on `SkeletonBox` says a null width fills the available width, which is not true under loose constraints. Correct the comment, or make null behave as documented if that leaves `listTile` and `textBlock` pixel-identical.
+3. Search `lib/` for other `SkeletonBox` uses with a null width that sit under loose width constraints, fix them the same way and list them in the PR note.
+4. Tests that check geometry, not only presence: in `test/presentation/core/skeleton_test.dart`, for every preset laid out inside a `SingleChildScrollView` at a fixed surface width, every skeleton shape has a width and a height greater than zero, and the `imageCard` box is as wide as the available width minus the list padding. In `test/presentation/trip/trip_list_view_test.dart` and `test/presentation/trip/trips_overview_page_test.dart`, the loading-state assertions also check that the skeleton rows have a non-zero size (`tester.getSize`).
+5. `docs/MIGRATION_NOTES.md`: a dated section saying the trips skeleton was never visible before this step and why.
+
+**Done when**
+- A spec fails on the old code because the `imageCard` box is 0 px wide, and passes with the fix.
+- Every preset has a spec asserting non-zero size for each of its shapes.
+
+**Verify**
+```bash
+fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test
+```
+
 ## Decisions
 - 0a and 0b were done by hand in PR #17 before the run and adopted at commit `0215107`; step 0d closes the two gaps an audit found. Accepted differences from their prompts: cache-load backoff is 5 s doubling to 5 min; the guard logs a free-text reason and a short hash of a wrong key; `connection_error` logs no URL; `engines.node` stays `22`; there is no `SocketService.stats()` (2c adds `SocketSubscriptions.stats()`).
 - Trips visibility semantics stay as today through this roadmap: own trips plus trips of every member of the user's approved groups, `shareOrVisible` ignored server-side, duplicates removed by id. Filtering on `shareOrVisible` server-side is a separate decision (privacy improvement that changes which rows the client receives).
