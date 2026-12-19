@@ -241,6 +241,33 @@ In `tools/stress` (`lib/monitoring.ts`): the Cloud Monitoring query for `firesto
 cd tools/stress && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npx jest --silent
 ```
 
+### 1d — Stress tool: user fan-out through an allowlisted field
+
+```yaml
+repo: nest
+branch: fix/stress-user-fanout
+mode: auto
+depends: [1a, 2d]
+```
+
+**Goal:** The stress tool measures user fan-out again. Since 2d the server sends only the fields in `USER_PUBLIC_FIELDS`, so the tool's marker field never reaches the sockets and every run reports "fan-out user 0/N" although the server does send the update.
+
+**Prompt**
+In `tools/stress`: during the hold the tool writes a fresh `stressNonce` to `users/qa-stress-001` and each socket looks for that nonce in a `visible/users` payload. Read `functions/src/socket/specs/user-fields.ts` for the list of fields the server sends.
+1. Carry the nonce in a field that is in `USER_PUBLIC_FIELDS` and harmless on a fixture user (for example a suffix on `lastName`), and detect arrival by that field's value in the payload. Keep writing `stressNonce` as well, so results from servers older than 2d stay comparable.
+2. The trip fan-out is unchanged.
+3. Tests (offline): against a replay server that strips every field outside the allowlist, the user fan-out is still detected on every expected socket; against one that sends the full document, it is detected as before.
+4. `tools/stress/README.md`: update the description of `fanoutUserMs`.
+
+**Done when**
+- A spec asserts user fan-out is detected when the server sends only allowlisted fields.
+- The seed still produces the same fixture documents (the changed field is restored or overwritten predictably by the next run; say which in the README).
+
+**Verify**
+```bash
+cd tools/stress && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npx jest --silent
+```
+
 ### 2a — Verify Firebase ID token at socket connection
 
 ```yaml
@@ -525,7 +552,7 @@ Evidence:
 repo: nest
 branch: none
 mode: gated
-depends: [1b, 1c, 2f, 3b]
+depends: [1b, 1c, 1d, 2f, 3b]
 ```
 
 **Goal:** Trips served from Firestore listeners for everyone; measured against the baseline.
