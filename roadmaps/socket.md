@@ -214,6 +214,33 @@ Evidence:
 - The three files exist on `dev-auto`, each with `server` metrics filled.
 - `compare.ts` runs on any two of them.
 
+### 1c — Stress tool: fix the Firestore reads metric
+
+```yaml
+repo: nest
+branch: fix/stress-firestore-reads
+mode: auto
+depends: [1a]
+```
+
+**Goal:** `metrics.ts` records Firestore document reads. Today that one query fails with HTTP 400, so the baseline files have no read count, and reads are the main cost difference between the cache and the listeners.
+
+**Prompt**
+In `tools/stress` (`lib/monitoring.ts`): the Cloud Monitoring query for `firestore.googleapis.com/document/read_count` is answered with HTTP 400 "The supplied filter does not specify a valid combination of metric and monitored resource descriptors". The other queries in the same file work, including the Firestore snapshot-listeners one.
+1. Find the monitored resource type that this metric is actually published for. You have no cloud credentials in this session, so look it up in Google Cloud's published metrics list or documentation; do not guess. Fix the filter. If the metric cannot be queried for this project type, use the closest documented Firestore read metric instead and say which one in the PR note.
+2. Leave the other metrics and the output shape unchanged: the result still has `firestoreDocumentReads` with a total and its per-minute series.
+3. Tests (offline, fake fetch): the document-reads request uses the corrected filter; a 400 from the API still produces a warning and a `{ error }` entry without failing the script.
+4. `tools/stress/README.md`: update the metrics section if the metric or its meaning changed.
+
+**Done when**
+- The document-reads query uses a metric and resource type pair that Google documents as valid, named in the PR note with its source.
+- Specs assert the corrected filter and the unchanged handling of an API error.
+
+**Verify**
+```bash
+cd tools/stress && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npx jest --silent
+```
+
 ### 2a — Verify Firebase ID token at socket connection
 
 ```yaml
@@ -482,10 +509,10 @@ depends: [2e, 3a]
 **Goal:** Evidence that the listener path returns the same trips as the cache for real dev traffic.
 
 **Gate**
-- [ ] Deploy from tag `auto/socket/3a`.
-- [ ] Set `TRIPS_SOURCE=shadow` and `TRIPS_SHADOW_UIDS` to the QA fixture uids plus your own.
-- [ ] Use the app for a week: open Trips, create/edit/delete a trip, join/leave a group.
-- [ ] Clear `TRIPS_SHADOW_UIDS` so shadow runs for all users, for 3 more days.
+- [ ] Deploy from tag `auto/socket/3a`, then `gcloud run services update-traffic tumlanestjs --region us-central1 --to-latest` (the no-traffic stress deploy in 1b stopped new revisions from receiving traffic).
+- [ ] Set `TRIPS_SOURCE=shadow` and leave `TRIPS_SHADOW_UIDS` empty, so shadow runs for every user.
+- [ ] Run the stress tool against the live URL with `--allow-live`, with `--n 50` and `--n 200`, so the fixture users request trips in shadow mode.
+- [ ] Use the app yourself for a day or two: open Trips, create/edit/delete a trip, join/leave a group.
 - [ ] Record the query and the result in `BACKLOG.md`.
 
 Evidence:
@@ -498,7 +525,7 @@ Evidence:
 repo: nest
 branch: none
 mode: gated
-depends: [1b, 2f, 3b]
+depends: [1b, 1c, 2f, 3b]
 ```
 
 **Goal:** Trips served from Firestore listeners for everyone; measured against the baseline.
@@ -507,11 +534,12 @@ depends: [1b, 2f, 3b]
 - [ ] Set `TRIPS_SOURCE=firestore` on the live service.
 - [ ] Deploy the same image as the `stress` tag.
 - [ ] Run `run.ts` with `--n 10`, `--n 50` and `--n 200 --cold`; run `metrics.ts` on each.
+- [ ] Re-run `metrics.ts` on the three baseline files, so they get the Firestore reads that 1c fixed.
 - [ ] Run `compare.ts` against the baseline files.
 - [ ] Merge the result files `results/firestore-<sha>-<n>.json` to `dev-auto`.
 
 Evidence:
-- Time-to-first-emit for trips on the cold run is under 5 s at p95 (baseline is minutes).
+- Time-to-first-emit for trips on the cold run with 200 users is under 5 s at p95 (baseline measured 2026-12-19: 21.9 s to the first emit and 23.8 s to the full list at p95).
 - No error-level Cloud Run logs for 24 h.
 - The dev app's Trips tab shows the same trips as before for your account.
 
@@ -576,6 +604,7 @@ Evidence:
 - Debugging another user's data is never done through the socket: use a script with the service account, or an admin HTTP endpoint added later.
 - Dev only. Both Flutter flavors currently use the dev socket URL; the prod server is a separate task.
 - The directory keeps sending `email` and `phone` (decided 2026-12-18, step 2g): the app shows them on the yearbook section-profile tile and searches on email, and both app flavors use this server. Removing them needs a Flutter change first and is listed under Later.
+- Gate 3b was shortened (2026-12-19): the app has no active users, so the stress tool provides the shadow traffic in place of a week of waiting.
 - Key-only socket connections are accepted until 2e flips `SOCKET_REQUIRE_ID_TOKEN`; after that, builds older than 2b cannot connect.
 
 ## Later
