@@ -681,6 +681,34 @@ depends: []
 fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test
 ```
 
+### 6b — Trips list: skeleton until the first server answer
+
+```yaml
+repo: flutter
+branch: fix/trips-skeleton-before-first-answer
+mode: review
+depends: [6a]
+```
+
+**Goal:** While the trips list is waiting for its first answer from the server it shows the skeleton, not "No trips found". Observed on the web build on 2026-12-19: on opening the Location tab the list shows "No trips found" for about two seconds and then fills in; when the socket cannot connect at all it never shows the skeleton. The Directory list shows its skeleton in both cases.
+
+**Prompt**
+Step 6a found that `lib/presentation/trip/trips_overview/widgets/trip_list_view.dart` renders a skeleton in `TripFilteredState.loadInProgress`, and concluded the behaviour was already correct. In the running app it is not, so the list leaves `loadInProgress` too early.
+1. Find the real cause before changing anything. The likely one: `TripsWatcherBloc` reports `loadSuccess` for the cached list from `watchAllCachedFirst` even when the cache is empty (always the case on a fresh web session), and `TripFilteredBloc` (`lib/application/trip/trips_filtered/trip_filtered_bloc.dart`) then shows an empty result as "No trips found". Reproduce it in a test that uses the real blocs over a fake repository emitting an empty cached list followed by a server list. Say in the PR note why the existing page test "skeleton on a cold cache" did not catch it.
+2. Fix it so that an empty cached list does not count as loaded: the list stays in the loading state (skeleton) until the first answer from the server has arrived. A non-empty cached list is still shown at once, without a skeleton. An empty answer from the server shows "No trips found". If the server never answers, the skeleton stays. Look at how the Directory list decides the same thing and follow it where it fits.
+3. A later update must not bring the skeleton back, as in 6a.
+4. Tests with the real blocs over a fake repository: empty cache then server list (skeleton, then rows, and "No trips found" never appears); empty cache then empty server answer (skeleton, then "No trips found"); non-empty cache (rows at once, no skeleton); no server answer (skeleton stays). Keep the 6a widget test passing.
+5. `docs/MIGRATION_NOTES.md`: add a dated section that corrects the 6a note.
+
+**Done when**
+- Specs with the real blocs assert the four cases above, including that "No trips found" is not shown before the first server answer.
+- The PR note names the cause and the file and line where the loading state was left too early.
+
+**Verify**
+```bash
+fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test
+```
+
 ## Decisions
 - 0a and 0b were done by hand in PR #17 before the run and adopted at commit `0215107`; step 0d closes the two gaps an audit found. Accepted differences from their prompts: cache-load backoff is 5 s doubling to 5 min; the guard logs a free-text reason and a short hash of a wrong key; `connection_error` logs no URL; `engines.node` stays `22`; there is no `SocketService.stats()` (2c adds `SocketSubscriptions.stats()`).
 - Trips visibility semantics stay as today through this roadmap: own trips plus trips of every member of the user's approved groups, `shareOrVisible` ignored server-side, duplicates removed by id. Filtering on `shareOrVisible` server-side is a separate decision (privacy improvement that changes which rows the client receives).
