@@ -524,6 +524,35 @@ cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && np
 cd functions && grep -q "TRIPS_SOURCE" ../README.md && grep -q "trips-shadow-diff" src/socket/specs/visible-trips.spec-def.ts
 ```
 
+### 3c — Send a user's own trips first
+
+```yaml
+repo: nest
+branch: feat/trips-own-first
+mode: auto
+depends: [3a]
+```
+
+**Goal:** On the listener path the first trips reach the client in about a second again. Measured at the cutover (2026-12-19): the listener path sends nothing until every query has answered, about 2.5 s on a warm server, where the cache path sent the user's own trips after 0.4 to 0.9 s and the full list afterwards.
+
+**Prompt**
+In `functions/src/socket/specs/visible-trips.spec-def.ts` and, if needed, the `SocketSubscriptions` primitive in `functions/src/socket/subscriptions/`:
+1. For `visible/trips`, emit as soon as the own-trips query has answered, with the user's own trips only, and emit the full list once every query has answered. After that, emit on every change as today. At most one partial emit before the full one, also for users whose groups need several `in` chunks.
+2. A user with no approved group gets one emit (own trips). Never emit an empty list before the own-trips query has answered.
+3. `visible/users` keeps `emitWhen: 'all-ready'` and its behaviour does not change. If you extend `StreamSpec` to express "emit early when these keys are ready", keep the existing options working and document the new one.
+4. Shadow mode still compares the latest view of each side; adjust it only if the extra emit changes what "latest" means.
+5. Tests: own trips are emitted before the group queries answer; the full list follows when all have answered; no second partial emit with several chunks; `visible/users` specs unchanged and green.
+6. `README.md`: update the visible/trips description in the socket subscriptions section.
+
+**Done when**
+- A spec asserts the order: own trips first, then the full list, with at most one partial emit.
+- The `visible/users` specs are unchanged.
+
+**Verify**
+```bash
+cd functions && npm ci --no-audit --no-fund >/dev/null && npx tsc --noEmit && npm run lint && npx jest src --silent
+```
+
 ### 3b — Shadow run on dev
 
 ```yaml
@@ -578,7 +607,7 @@ Rollback until 5a merges: `TRIPS_SOURCE=cache`.
 repo: nest
 branch: chore/remove-redis
 mode: review
-depends: [4a]
+depends: [4a, 3c]
 ```
 
 **Goal:** Delete the cache path, the Redis dependency and the publish from the trigger. `TRIPS_SOURCE` is gone; trips are always served by the `StreamSpec`.
@@ -615,6 +644,7 @@ depends: [4a, 5a]
 - [ ] Check out tag `auto/socket/5a` and run `npm run deploy:run`.
 - [ ] `firebase deploy --only functions:onWriteTripTrigger --project tumla2020`.
 - [ ] Create and edit a trip in the dev app. It appears and updates in Trips on a second client.
+- [ ] Run the stress tool against the live URL with `--allow-live --n 200 --cold --ramp 60 --hold 600`, then `metrics.ts` on the result and `compare.ts` against the 4a cold result.
 - [ ] Wait 24 h with no error-level logs.
 - [ ] Delete the database in the Redis Cloud console.
 - [ ] Tick the Redis items in `BACKLOG.md` with the date.
@@ -622,6 +652,34 @@ depends: [4a, 5a]
 Evidence:
 - Cloud Run env has no Redis variables.
 - The Redis Cloud console shows no database.
+- The 200-user cold run shows no `heap out of memory` or `signal 6` line, memory utilisation below the 0.6 measured at 4a, and trips first emit under 5 s at p95.
+
+### 6a — Skeleton loading on the trips list
+
+```yaml
+repo: flutter
+branch: feat/trips-skeleton-loading
+mode: review
+depends: []
+```
+
+**Goal:** While the trips (location) list is waiting for its first data it shows a skeleton placeholder, the same way the Directory list already does. Today it shows nothing, which is more noticeable now that trips take two to three seconds to arrive.
+
+**Prompt**
+1. Find how the Directory screen shows its skeleton loading state: the widget, the package if one is used, and the bloc or state that decides when it is shown. Reuse that approach and those building blocks; do not add a new package if the existing one can do it.
+2. Apply it to the trips list (the screen the app calls Trips; the code may name it locations): show skeleton rows shaped like the real trip rows from the moment the screen opens until the first `visible/trips` payload has arrived. An empty result after loading shows the existing empty state, not the skeleton. A later update must not bring the skeleton back.
+3. Keep it working on web and mobile; check `kIsWeb` before any `Platform.isX`.
+4. Tests: a widget test for the trips list in the loading state (skeleton visible), with data (rows, no skeleton) and empty (empty state, no skeleton).
+5. `docs/MIGRATION_NOTES.md` or the relevant doc: one line. In the PR note, name the Directory files the approach was copied from and say where the trips loading state is decided.
+
+**Done when**
+- The trips list has a loading state that renders a skeleton, covered by a widget test for the three states.
+- No new dependency unless the PR note explains why the Directory approach could not be reused.
+
+**Verify**
+```bash
+fvm flutter pub get >/dev/null && fvm flutter analyze --no-fatal-infos && fvm flutter test
+```
 
 ## Decisions
 - 0a and 0b were done by hand in PR #17 before the run and adopted at commit `0215107`; step 0d closes the two gaps an audit found. Accepted differences from their prompts: cache-load backoff is 5 s doubling to 5 min; the guard logs a free-text reason and a short hash of a wrong key; `connection_error` logs no URL; `engines.node` stays `22`; there is no `SocketService.stats()` (2c adds `SocketSubscriptions.stats()`).
@@ -632,6 +690,9 @@ Evidence:
 - Dev only. Both Flutter flavors currently use the dev socket URL; the prod server is a separate task.
 - The directory keeps sending `email` and `phone` (decided 2026-12-18, step 2g): the app shows them on the yearbook section-profile tile and searches on email, and both app flavors use this server. Removing them needs a Flutter change first and is listed under Later.
 - Gate 3b was shortened (2026-12-19): the app has no active users, so the stress tool provides the shadow traffic in place of a week of waiting.
+- Cutover accepted on 2026-12-19 (gate 4a) with a known trade-off. Trips fully loaded, cache against listeners: cold start with 200 users 14.7 s against 3.3 s at the median and 23.8 s against 5.2 s at p95; warm with 50 users 1.3 s against 2.5 s at the median. Trip changes reach other sockets in about 2.5 s, down from 4 to 5 s. Step 3c is there to win back the warm first emit.
+- During the 4a cold run one instance ran out of memory (`JavaScript heap out of memory`, signal 6) while loading the old 85k-trip cache with listeners already attached. The cache is removed in 5a; gate 5b repeats the 200-user cold run to confirm the crash is gone.
+- After 5a merges, `TRIPS_SOURCE=cache` no longer exists. Going back to the cache means reverting the 5a pull request and redeploying.
 - Key-only socket connections are accepted until 2e flips `SOCKET_REQUIRE_ID_TOKEN`; after that, builds older than 2b cannot connect.
 
 ## Later
@@ -641,5 +702,6 @@ Evidence:
 - Stop sending `email` and `phone` in the directory: needs the yearbook tile and the directory search in the Flutter app to get them another way first.
 - Cloud Run 3600 s request timeout cuts every socket hourly; evaluate once listeners are cheap to rebuild.
 - `visible/users` field allowlist may need widening if a screen reads a field not in `USER_PUBLIC_FIELDS`; the PR for 2d lists the source files it was derived from.
+- Memory per connected user: every socket has its own listeners and its own copy of the trips it can see (container memory went from 40% to 60% at 200 users). Measure again with the stress tool before the user count grows well beyond that, and consider sharing query results between sockets of the same group.
 - Admin HTTP endpoint for support debugging (API key + admin uid claim).
 - Stress fixture teardown after 5b, or keep for regression runs.
